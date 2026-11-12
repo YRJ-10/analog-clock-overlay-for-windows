@@ -8,7 +8,7 @@ import winsound
 from PySide6.QtCore import Qt, QTimer, QTime, QDate, QLocale, QDateTime, QPoint, QRect
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTimeEdit, QSpinBox, QPushButton, QLineEdit
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QPixmap, QFont, QCursor, QRegion
+from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QPixmap, QFont, QCursor, QRegion, QPainterPath, QBrush, QFontMetrics
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtCore import QUrl
 
@@ -218,7 +218,7 @@ class NotesOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowFlag(Qt.WindowTransparentForInput, True)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setWindowOpacity(0.85)
+        self.setWindowOpacity(0.65)
 
         self.click_overlay = NotesClickOverlay(self)
 
@@ -252,11 +252,11 @@ class NotesOverlay(QWidget):
     def update_hover(self, mouse_pos):
         if not self.isVisible():
             return
-        # Notes hover opacity: tidak seradikal jam (0.45 saat di-hover, 0.85 normal)
+        # Opacity normal tidak terlalu tinggi (0.65), dan berkurang saat di-hover (0.25)
         if self.geometry().contains(mouse_pos):
-            target = 0.45
+            target = 0.25
         else:
-            target = 0.85
+            target = 0.65
 
         curr = self.windowOpacity()
         diff = target - curr
@@ -265,51 +265,51 @@ class NotesOverlay(QWidget):
         else:
             self.setWindowOpacity(target)
 
+    def draw_stroked_text(self, p, x, top, height, font, text, stroke_width=2.8, fill_color=QColor(255, 255, 255), stroke_color=QColor(0, 0, 0, 235)):
+        fm = QFontMetrics(font)
+        baseline_y = top + (height + fm.ascent() - fm.descent()) / 2.0
+        path = QPainterPath()
+        path.addText(x, baseline_y, font, text)
+        p.strokePath(path, QPen(stroke_color, stroke_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.fillPath(path, QBrush(fill_color))
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
 
-        # Background: dark translucent glass minimalis
-        bg_rect = self.rect().adjusted(1, 1, -1, -1)
-        p.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        p.setBrush(QColor(18, 18, 22, 210))
-        p.drawRoundedRect(bg_rect, 7, 7)
+        # Latar belakang 100% transparan (tanpa kotak hitam)
 
         # Header: PRIORITAS & [+] button
-        p.setFont(QFont("Segoe UI", 8, QFont.Bold))
-        p.setPen(QColor(220, 220, 225, 200))
-        p.drawText(10, 4, self.width() - 40, 18, Qt.AlignLeft | Qt.AlignVCenter, "PRIORITAS")
+        header_font = QFont("Segoe UI", 8, QFont.Bold)
+        self.draw_stroked_text(p, 10, 4, 18, header_font, "PRIORITAS", stroke_width=2.8)
 
         # [+] icon
-        p.setFont(QFont("Segoe UI", 11, QFont.Bold))
-        p.setPen(QColor(255, 255, 255, 220))
-        p.drawText(self.width() - 25, 3, 18, 18, Qt.AlignCenter, "+")
-
-        # Divider line
-        p.setPen(QPen(QColor(255, 255, 255, 20), 1))
-        p.drawLine(8, 23, self.width() - 8, 23)
+        plus_font = QFont("Segoe UI", 12, QFont.Bold)
+        fm_plus = QFontMetrics(plus_font)
+        plus_x = self.width() - 25 + (18 - fm_plus.horizontalAdvance("+")) / 2.0
+        self.draw_stroked_text(p, plus_x, 2, 20, plus_font, "+", stroke_width=3.0)
 
         # Items
         if not self.notes:
-            p.setFont(QFont("Segoe UI", 7, QFont.Normal))
-            p.setPen(QColor(180, 180, 190, 140))
-            p.drawText(10, 26, self.width() - 20, 22, Qt.AlignLeft | Qt.AlignVCenter, "Klik 2x [+] untuk tambah")
+            empty_font = QFont("Segoe UI", 8, QFont.DemiBold)
+            self.draw_stroked_text(p, 10, 26, 22, empty_font, "Klik 2x [+] untuk tambah", stroke_width=2.5, fill_color=QColor(235, 235, 240))
         else:
+            item_font = QFont("Segoe UI", 8, QFont.DemiBold)
+            fm_item = QFontMetrics(item_font)
+            available_w = self.width() - 32
             for i, note in enumerate(self.notes):
                 row_y = 25 + i * 22
 
-                # Checkbox square [ ]
-                p.setPen(QPen(QColor(200, 200, 210, 180), 1.2))
+                # Checkbox square [ ] dengan outline hitam + garis putih
                 p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(0, 0, 0, 235), 3.0))
+                p.drawRoundedRect(10, row_y + 4, 12, 12, 3, 3)
+                p.setPen(QPen(QColor(255, 255, 255), 1.3))
                 p.drawRoundedRect(10, row_y + 4, 12, 12, 3, 3)
 
-                # Text note
-                p.setFont(QFont("Segoe UI", 8, QFont.Normal))
-                p.setPen(QColor(240, 240, 245))
-                metrics = p.fontMetrics()
-                available_w = self.width() - 32
-                elided = metrics.elidedText(note, Qt.ElideRight, available_w)
-                p.drawText(28, row_y, available_w, 20, Qt.AlignLeft | Qt.AlignVCenter, elided)
+                # Text note dengan stroke hitam & isi putih
+                elided = fm_item.elidedText(note, Qt.ElideRight, available_w)
+                self.draw_stroked_text(p, 28, row_y, 20, item_font, elided, stroke_width=2.8)
 
 class IconOverlay(QWidget):
     """
