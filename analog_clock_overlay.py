@@ -1,16 +1,30 @@
 import sys
 import os
 import ctypes
-from ctypes import wintypes
 import winreg
 import json
 import winsound
-from PySide6.QtCore import Qt, QTimer, QTime, QDate, QLocale, QDateTime, QPoint, QRect
-from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTimeEdit, QSpinBox, QPushButton, QLineEdit
-from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QPixmap, QFont, QCursor, QRegion, QPainterPath, QBrush, QFontMetrics
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QTimer, QTime, QDate, QLocale, QDateTime, QRect
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QSystemTrayIcon, QMenu, QDialog,
+    QVBoxLayout, QHBoxLayout, QLabel, QTimeEdit, QSpinBox, QPushButton, QLineEdit
+)
+from PySide6.QtGui import (
+    QPainter, QColor, QPen, QIcon, QPixmap, QFont, QCursor,
+    QRegion, QPainterPath, QBrush, QFontMetrics
+)
+
+
+# ---------------------------------------------------------------------------
+# Resource & Persistence Helpers
+# ---------------------------------------------------------------------------
+
+def get_resource_path(relative_path):
+    """Memastikan path aset benar saat dijalankan sebagai script maupun EXE."""
+    if hasattr(sys, '_MEIPASS'):
+        return os.path.join(sys._MEIPASS, relative_path)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), relative_path)
+
 
 def get_notes_path():
     if hasattr(sys, '_MEIPASS'):
@@ -18,6 +32,7 @@ def get_notes_path():
     else:
         base_dir = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(base_dir, "notes.json")
+
 
 def load_notes_data():
     path = get_notes_path()
@@ -27,15 +42,17 @@ def load_notes_data():
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, dict):
+                    notes = data.get("notes", [])
                     return {
-                        "show_notes": data.get("show_notes", True),
-                        "notes": data.get("notes", []) if isinstance(data.get("notes"), list) else []
+                        "show_notes": bool(data.get("show_notes", True)),
+                        "notes": notes if isinstance(notes, list) else []
                     }
-                elif isinstance(data, list):
+                if isinstance(data, list):
                     return {"show_notes": True, "notes": data}
         except Exception:
             return default_data
     return default_data
+
 
 def save_notes_data(data):
     path = get_notes_path()
@@ -45,13 +62,126 @@ def save_notes_data(data):
     except Exception:
         pass
 
+
+# ---------------------------------------------------------------------------
+# Ultra-lightweight Native Win32 Audio (Zero QtMultimedia / Zero FFmpeg)
+# ---------------------------------------------------------------------------
+
+if os.name == 'nt':
+    _mci_send = ctypes.windll.winmm.mciSendStringW
+    _mci_send.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
+    _mci_send.restype = ctypes.c_uint
+else:
+    _mci_send = None
+
+
+def play_audio_async(alias, file_path):
+    """Putar MP3/WAV secara non-blocking lewat Win32 MCI tanpa QtMultimedia."""
+    if not _mci_send or not os.path.exists(file_path):
+        return False
+    try:
+        _mci_send(f"close {alias}", None, 0, None)
+        err = _mci_send(f'open "{file_path}" type mpegvideo alias {alias}', None, 0, None)
+        if err != 0:
+            err = _mci_send(f'open "{file_path}" alias {alias}', None, 0, None)
+        if err == 0:
+            return _mci_send(f"play {alias} from 0", None, 0, None) == 0
+    except Exception:
+        pass
+    return False
+
+
+def close_all_audio():
+    if _mci_send:
+        for alias in ("chime", "alarm"):
+            try:
+                _mci_send(f"close {alias}", None, 0, None)
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Pure Vector Icon Paths (Zero QtSvg / Zero XML Parsing)
+# ---------------------------------------------------------------------------
+
+def _build_bell_path():
+    """Material Bell icon dalam koordinat viewBox 24x24."""
+    path = QPainterPath()
+    # Clapper
+    path.moveTo(12.0, 22.0)
+    path.cubicTo(13.1, 22.0, 14.0, 21.1, 14.0, 20.0)
+    path.lineTo(10.0, 20.0)
+    path.cubicTo(10.0, 21.1, 10.89, 22.0, 12.0, 22.0)
+    path.closeSubpath()
+    # Bell body
+    path.moveTo(18.0, 16.0)
+    path.lineTo(18.0, 11.0)
+    path.cubicTo(18.0, 7.93, 16.36, 5.36, 13.5, 4.68)
+    path.lineTo(13.5, 4.0)
+    path.cubicTo(13.5, 3.17, 12.83, 2.5, 12.0, 2.5)
+    path.cubicTo(11.17, 2.5, 10.5, 3.17, 10.5, 4.0)
+    path.lineTo(10.5, 4.68)
+    path.cubicTo(7.63, 5.36, 6.0, 7.92, 6.0, 11.0)
+    path.lineTo(6.0, 16.0)
+    path.lineTo(4.0, 18.0)
+    path.lineTo(4.0, 19.0)
+    path.lineTo(20.0, 19.0)
+    path.lineTo(20.0, 18.0)
+    path.lineTo(18.0, 16.0)
+    path.closeSubpath()
+    return path
+
+
+def _build_hourglass_path():
+    """Material Hourglass icon dalam koordinat viewBox 24x24."""
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    # Outer silhouette
+    path.moveTo(6.0, 2.0)
+    path.lineTo(6.0, 8.0)
+    path.lineTo(10.0, 12.0)
+    path.lineTo(6.0, 16.0)
+    path.lineTo(6.0, 22.0)
+    path.lineTo(18.0, 22.0)
+    path.lineTo(18.0, 16.0)
+    path.lineTo(14.0, 12.0)
+    path.lineTo(18.0, 8.0)
+    path.lineTo(18.0, 2.0)
+    path.closeSubpath()
+    # Bottom inner cutout
+    path.moveTo(16.0, 16.5)
+    path.lineTo(16.0, 20.0)
+    path.lineTo(8.0, 20.0)
+    path.lineTo(8.0, 16.5)
+    path.lineTo(12.0, 12.5)
+    path.closeSubpath()
+    # Top inner cutout
+    path.moveTo(12.0, 11.5)
+    path.lineTo(8.0, 7.5)
+    path.lineTo(8.0, 4.0)
+    path.lineTo(16.0, 4.0)
+    path.lineTo(16.0, 7.5)
+    path.closeSubpath()
+    return path
+
+
+BELL_PATH = _build_bell_path()
+HOURGLASS_PATH = _build_hourglass_path()
+
+
+# ---------------------------------------------------------------------------
+# Priority Notes Overlay (Lazy-initialized when enabled)
+# ---------------------------------------------------------------------------
+
 class NotesClickOverlay(QWidget):
     """
     Companion window interaktif untuk floating notes.
-    Hanya menerima klik kiri 2x (double click):
-    - Pada [+] -> buka dialog tambah catatan
-    - Pada checkbox [ ] -> hapus catatan (selesai/done)
-    Semua klik lain dan area lain tembus langsung ke background.
+    Hanya menerima klik kiri 2x (double click) pada:
+    - Tombol [+] -> buka dialog tambah catatan
+    - Tombol [<] / [>] (saat > 1 halaman) -> pindah halaman catatan
+    - Checkbox [ ] -> hapus catatan (selesai/done)
+    - Teks catatan -> buka dialog detail/edit teks lengkap
+    Area kosong kontainer tetap 100% tembus klik via QRegion mask.
     """
     def __init__(self, notes_overlay):
         super().__init__()
@@ -61,9 +191,17 @@ class NotesClickOverlay(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
 
     def paintEvent(self, event):
-        # Alpha 1 agar OS Windows bisa mendeteksi klik
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))
+
+    def _prev_rect(self):
+        return QRect(self.width() - 86, 2, 18, 22)
+
+    def _next_rect(self):
+        return QRect(self.width() - 46, 2, 18, 22)
+
+    def _plus_rect(self):
+        return QRect(self.width() - 26, 2, 24, 22)
 
     def update_geometry(self):
         if not self.notes_overlay.visible_enabled or not self.notes_overlay.isVisible():
@@ -71,22 +209,22 @@ class NotesClickOverlay(QWidget):
             return
         self.setGeometry(self.notes_overlay.geometry())
 
-        # Masking presisi:
-        # 1. Tombol [+]
-        # 2. Kotak checklist [ ] (untuk selesaikan/hapus)
-        # 3. Area teks catatan (untuk double-click lihat teks panjang lengkap)
         mask = QRegion()
         # Area tombol [+]
-        mask = mask.united(QRegion(QRect(self.width() - 32, 2, 28, 22)))
+        mask = mask.united(QRegion(self._plus_rect()))
 
-        if not self.notes_overlay.notes:
+        # Area tombol [<] dan [>] hanya aktif jika catatan > 1 halaman
+        if self.notes_overlay.total_pages() > 1:
+            mask = mask.united(QRegion(self._prev_rect()))
+            mask = mask.united(QRegion(self._next_rect()))
+
+        page_items = self.notes_overlay.get_page_items()
+        if not page_items:
             mask = mask.united(QRegion(QRect(8, 26, self.width() - 16, 20)))
         else:
-            for i in range(len(self.notes_overlay.notes)):
+            for i in range(len(page_items)):
                 row_y = 25 + i * 22
-                # Checkbox [ ]
                 mask = mask.united(QRegion(QRect(6, row_y + 2, 22, 18)))
-                # Note text
                 mask = mask.united(QRegion(QRect(28, row_y, self.width() - 34, 20)))
 
         self.setMask(mask)
@@ -94,32 +232,43 @@ class NotesClickOverlay(QWidget):
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:
             pos = event.position()
-            x = pos.x()
-            y = pos.y()
+            pt = pos.toPoint()
+            x, y = pos.x(), pos.y()
 
-            # 1. Double click pada [+] (kanan atas) atau jika catatan kosong
-            if (x >= self.width() - 32 and y <= 24) or (not self.notes_overlay.notes and y > 24):
+            # 1. Tombol [+] atau area kosong saat belum ada catatan
+            if self._plus_rect().contains(pt) or (not self.notes_overlay.notes and y > 24):
                 self.open_add_dialog()
                 event.accept()
                 return
 
-            # 2. Baris catatan
+            # 2. Tombol navigasi halaman [<] dan [>] (wajib double-click)
+            if self.notes_overlay.total_pages() > 1:
+                if self._prev_rect().contains(pt):
+                    self.notes_overlay.prev_page()
+                    event.accept()
+                    return
+                if self._next_rect().contains(pt):
+                    self.notes_overlay.next_page()
+                    event.accept()
+                    return
+
+            # 3. Baris catatan pada halaman aktif
             if y > 24:
-                item_idx = int((y - 25) // 22)
-                if 0 <= item_idx < len(self.notes_overlay.notes):
-                    # Checkbox: x <= 28 -> Hapus (selesai)
+                row_idx = int((y - 25) // 22)
+                page_items = self.notes_overlay.get_page_items()
+                if 0 <= row_idx < len(page_items):
+                    real_idx = self.notes_overlay.page_start_index() + row_idx
                     if x <= 28:
-                        self.notes_overlay.notes.pop(item_idx)
+                        self.notes_overlay.notes.pop(real_idx)
                         self.notes_overlay.save()
+                        self.notes_overlay.clamp_page()
                         self.notes_overlay.update_geometry()
                         self.notes_overlay.update()
                         event.accept()
                         return
-                    # Teks: x > 28 -> Tampilkan teks panjang lengkap (Detail dialog)
-                    else:
-                        self.open_detail_dialog(item_idx)
-                        event.accept()
-                        return
+                    self.open_detail_dialog(real_idx)
+                    event.accept()
+                    return
 
         super().mouseDoubleClickEvent(event)
 
@@ -127,7 +276,7 @@ class NotesClickOverlay(QWidget):
         dialog = QDialog(self.notes_overlay.clock)
         dialog.setWindowTitle("Tambah Catatan Prioritas")
         dialog.setFixedWidth(320)
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("Tulis Catatan Prioritas:"))
         line_edit = QLineEdit()
         line_edit.setPlaceholderText("Ketik catatan lalu Enter...")
@@ -139,13 +288,14 @@ class NotesClickOverlay(QWidget):
         btn_layout.addWidget(btn_ok)
         btn_layout.addWidget(btn_cancel)
         layout.addLayout(btn_layout)
-        dialog.setLayout(layout)
 
         def on_ok():
             text = line_edit.text().strip()
             if text:
                 self.notes_overlay.notes.append(text)
                 self.notes_overlay.save()
+                # Langsung pindah ke halaman terakhir agar catatan baru langsung terlihat
+                self.notes_overlay.current_page = self.notes_overlay.total_pages() - 1
                 self.notes_overlay.update_geometry()
                 self.notes_overlay.update()
             dialog.accept()
@@ -164,9 +314,9 @@ class NotesClickOverlay(QWidget):
         dialog = QDialog(self.notes_overlay.clock)
         dialog.setWindowTitle("Detail Catatan Prioritas")
         dialog.setFixedWidth(340)
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("Isi Lengkap Catatan:"))
-        
+
         line_edit = QLineEdit(current_text)
         layout.addWidget(line_edit)
 
@@ -178,7 +328,6 @@ class NotesClickOverlay(QWidget):
         btn_layout.addWidget(btn_delete)
         btn_layout.addWidget(btn_close)
         layout.addLayout(btn_layout)
-        dialog.setLayout(layout)
 
         def on_save():
             new_text = line_edit.text().strip()
@@ -192,6 +341,7 @@ class NotesClickOverlay(QWidget):
         def on_delete():
             self.notes_overlay.notes.pop(item_idx)
             self.notes_overlay.save()
+            self.notes_overlay.clamp_page()
             self.notes_overlay.update_geometry()
             self.notes_overlay.update()
             dialog.accept()
@@ -203,17 +353,40 @@ class NotesClickOverlay(QWidget):
         line_edit.setFocus()
         dialog.exec()
 
+
 class NotesOverlay(QWidget):
     """
     Jendela visual untuk floating notes / priority todo list.
-    100% ghost (WS_EX_TRANSPARENT) sehingga teks dan background tidak menghalangi klik ke desktop.
+    100% transparan & ghost (WS_EX_TRANSPARENT) dengan teks outlined (hitam-putih)
+    dan pagination otomatis agar tidak pernah terpotong batas bawah layar.
     """
-    def __init__(self, clock):
+    def __init__(self, clock, initial_data=None):
         super().__init__()
         self.clock = clock
-        data = load_notes_data()
+        data = initial_data if initial_data is not None else load_notes_data()
         self.notes = data["notes"]
         self.visible_enabled = data["show_notes"]
+        self.max_items_per_page = 10
+        self.items_per_page = 10
+        self.current_page = 0
+        self._target_opacity = 0.65
+
+        # Cached drawing resources
+        self._header_font = QFont("Segoe UI", 8, QFont.Bold)
+        self._page_font = QFont("Segoe UI", 7, QFont.Bold)
+        self._nav_font = QFont("Segoe UI", 9, QFont.Bold)
+        self._plus_font = QFont("Segoe UI", 12, QFont.Bold)
+        self._item_font = QFont("Segoe UI", 8, QFont.DemiBold)
+        self._stroke_color = QColor(0, 0, 0, 235)
+        self._white_brush = QBrush(QColor(255, 255, 255))
+        self._dim_brush = QBrush(QColor(165, 165, 175))
+        self._empty_brush = QBrush(QColor(235, 235, 240))
+        self._pen_chk_outer = QPen(self._stroke_color, 3.0)
+        self._pen_chk_inner = QPen(QColor(255, 255, 255), 1.3)
+        self._pen_stroke_header = QPen(self._stroke_color, 2.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        self._pen_stroke_plus = QPen(self._stroke_color, 3.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        self._pen_stroke_empty = QPen(self._stroke_color, 2.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowFlag(Qt.WindowTransparentForInput, True)
@@ -221,6 +394,44 @@ class NotesOverlay(QWidget):
         self.setWindowOpacity(0.65)
 
         self.click_overlay = NotesClickOverlay(self)
+
+    def _compute_items_per_page(self, top_y):
+        screen = QApplication.primaryScreen().availableGeometry()
+        avail_h = max(60, (screen.y() + screen.height()) - top_y - 10)
+        max_rows_on_screen = max(1, (avail_h - 32) // 22)
+        return min(self.max_items_per_page, max_rows_on_screen)
+
+    def total_pages(self):
+        if not self.notes:
+            return 1
+        return (len(self.notes) + self.items_per_page - 1) // self.items_per_page
+
+    def clamp_page(self):
+        tp = self.total_pages()
+        if self.current_page >= tp:
+            self.current_page = tp - 1
+        if self.current_page < 0:
+            self.current_page = 0
+
+    def page_start_index(self):
+        self.clamp_page()
+        return self.current_page * self.items_per_page
+
+    def get_page_items(self):
+        start = self.page_start_index()
+        return self.notes[start:start + self.items_per_page]
+
+    def prev_page(self):
+        if self.current_page > 0:
+            self.current_page -= 1
+            self.update_geometry()
+            self.update()
+
+    def next_page(self):
+        if self.current_page < self.total_pages() - 1:
+            self.current_page += 1
+            self.update_geometry()
+            self.update()
 
     def save(self):
         save_notes_data({"show_notes": self.visible_enabled, "notes": self.notes})
@@ -236,11 +447,14 @@ class NotesOverlay(QWidget):
             return
 
         w = max(160, self.clock.width())
-        content_rows = max(1, len(self.notes))
-        h = 24 + (content_rows * 22) + 8
-
         x = int(self.clock.x() + (self.clock.width() - w) / 2.0)
         y = int(self.clock.y() + self.clock.height() + 6)
+
+        self.items_per_page = self._compute_items_per_page(y)
+        self.clamp_page()
+        page_items = self.get_page_items()
+        content_rows = max(1, len(page_items))
+        h = 24 + (content_rows * 22) + 8
 
         self.setGeometry(x, y, w, h)
         if self.clock.isVisible():
@@ -249,73 +463,92 @@ class NotesOverlay(QWidget):
             self.click_overlay.show()
         self.update()
 
-    def update_hover(self, mouse_pos):
-        if not self.isVisible():
-            return
-        # Opacity normal tidak terlalu tinggi (0.65), dan berkurang saat di-hover (0.25)
-        if self.geometry().contains(mouse_pos):
-            target = 0.25
-        else:
-            target = 0.65
+    def get_target_opacity(self, mouse_pos):
+        return 0.25 if self.geometry().contains(mouse_pos) else 0.65
 
+    def step_opacity(self, mouse_pos):
+        """Geser opacity 1 langkah menuju target. Return True jika masih butuh animasi."""
+        if not self.isVisible():
+            return False
+        target = self.get_target_opacity(mouse_pos)
         curr = self.windowOpacity()
         diff = target - curr
-        if abs(diff) > 0.03:
-            self.setWindowOpacity(curr + (0.05 if diff > 0 else -0.05))
-        else:
-            self.setWindowOpacity(target)
+        if abs(diff) <= 0.005:
+            return False
+        if abs(diff) > 0.04:
+            self.setWindowOpacity(curr + (0.06 if diff > 0 else -0.06))
+            return True
+        self.setWindowOpacity(target)
+        return False
 
-    def draw_stroked_text(self, p, x, top, height, font, text, stroke_width=2.8, fill_color=QColor(255, 255, 255), stroke_color=QColor(0, 0, 0, 235)):
+    def _draw_stroked_text(self, p, x, top, height, font, text, stroke_pen, fill_brush):
         fm = QFontMetrics(font)
         baseline_y = top + (height + fm.ascent() - fm.descent()) / 2.0
         path = QPainterPath()
         path.addText(x, baseline_y, font, text)
-        p.strokePath(path, QPen(stroke_color, stroke_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.fillPath(path, QBrush(fill_color))
+        p.strokePath(path, stroke_pen)
+        p.fillPath(path, fill_brush)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
 
-        # Latar belakang 100% transparan (tanpa kotak hitam)
+        # Header: PRIORITAS
+        self._draw_stroked_text(p, 8, 4, 18, self._header_font, "PRIORITAS", self._pen_stroke_header, self._white_brush)
 
-        # Header: PRIORITAS & [+] button
-        header_font = QFont("Segoe UI", 8, QFont.Bold)
-        self.draw_stroked_text(p, 10, 4, 18, header_font, "PRIORITAS", stroke_width=2.8)
+        # Navigasi halaman < 1/2 > (hanya muncul jika > 1 halaman)
+        tp = self.total_pages()
+        if tp > 1:
+            fm_nav = QFontMetrics(self._nav_font)
+            prev_brush = self._white_brush if self.current_page > 0 else self._dim_brush
+            next_brush = self._white_brush if self.current_page < tp - 1 else self._dim_brush
 
-        # [+] icon
-        plus_font = QFont("Segoe UI", 12, QFont.Bold)
-        fm_plus = QFontMetrics(plus_font)
-        plus_x = self.width() - 25 + (18 - fm_plus.horizontalAdvance("+")) / 2.0
-        self.draw_stroked_text(p, plus_x, 2, 20, plus_font, "+", stroke_width=3.0)
+            prev_x = self.width() - 86 + (18 - fm_nav.horizontalAdvance("<")) / 2.0
+            self._draw_stroked_text(p, prev_x, 3, 20, self._nav_font, "<", self._pen_stroke_header, prev_brush)
 
-        # Items
-        if not self.notes:
-            empty_font = QFont("Segoe UI", 8, QFont.DemiBold)
-            self.draw_stroked_text(p, 10, 26, 22, empty_font, "Klik 2x [+] untuk tambah", stroke_width=2.5, fill_color=QColor(235, 235, 240))
+            page_str = f"{self.current_page + 1}/{tp}"
+            fm_page = QFontMetrics(self._page_font)
+            page_x = self.width() - 68 + (22 - fm_page.horizontalAdvance(page_str)) / 2.0
+            self._draw_stroked_text(p, page_x, 4, 18, self._page_font, page_str, self._pen_stroke_empty, self._white_brush)
+
+            next_x = self.width() - 46 + (18 - fm_nav.horizontalAdvance(">")) / 2.0
+            self._draw_stroked_text(p, next_x, 3, 20, self._nav_font, ">", self._pen_stroke_header, next_brush)
+
+        # Tombol [+]
+        fm_plus = QFontMetrics(self._plus_font)
+        plus_x = self.width() - 26 + (24 - fm_plus.horizontalAdvance("+")) / 2.0
+        self._draw_stroked_text(p, plus_x, 2, 20, self._plus_font, "+", self._pen_stroke_plus, self._white_brush)
+
+        # Items untuk halaman aktif
+        page_items = self.get_page_items()
+        if not page_items:
+            self._draw_stroked_text(
+                p, 10, 26, 22, self._item_font, "Klik 2x [+] untuk tambah",
+                self._pen_stroke_empty, self._empty_brush
+            )
         else:
-            item_font = QFont("Segoe UI", 8, QFont.DemiBold)
-            fm_item = QFontMetrics(item_font)
+            fm_item = QFontMetrics(self._item_font)
             available_w = self.width() - 32
-            for i, note in enumerate(self.notes):
+            for i, note in enumerate(page_items):
                 row_y = 25 + i * 22
-
-                # Checkbox square [ ] dengan outline hitam + garis putih
                 p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(0, 0, 0, 235), 3.0))
+                p.setPen(self._pen_chk_outer)
                 p.drawRoundedRect(10, row_y + 4, 12, 12, 3, 3)
-                p.setPen(QPen(QColor(255, 255, 255), 1.3))
+                p.setPen(self._pen_chk_inner)
                 p.drawRoundedRect(10, row_y + 4, 12, 12, 3, 3)
 
-                # Text note dengan stroke hitam & isi putih
                 elided = fm_item.elidedText(note, Qt.ElideRight, available_w)
-                self.draw_stroked_text(p, 28, row_y, 20, item_font, elided, stroke_width=2.8)
+                self._draw_stroked_text(p, 28, row_y, 20, self._item_font, elided, self._pen_stroke_header, self._white_brush)
+
+
+# ---------------------------------------------------------------------------
+# Interactive Icon Overlay (Alarm & Timer)
+# ---------------------------------------------------------------------------
 
 class IconOverlay(QWidget):
     """
     Jendela interaktif mini transparan yang menempel persis di atas ikon Timer & Alarm.
-    Memungkinkan kedua ikon menerima klik (double-click dan right-click) sementara
-    jendela jam utama tetap 100% tembus klik (WS_EX_TRANSPARENT).
+    Double-click kiri membuka dialog, klik kanan menghapus/membatalkan.
     """
     def __init__(self, clock):
         super().__init__()
@@ -325,7 +558,6 @@ class IconOverlay(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
 
     def paintEvent(self, event):
-        # Alpha 1 hampir tidak terlihat oleh mata, namun cukup bagi OS untuk mendeteksi klik
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))
 
@@ -333,15 +565,10 @@ class IconOverlay(QWidget):
         cx = self.clock.width() / 2.0
         cy = self.clock.height() / 2.0
         scale = min(self.clock.width(), self.clock.height()) / 200.0
-
-        # Koordinat ikon:
-        # Alarm: x=[-22 .. -2], y=[-52 .. -32], text sampai y=-16
-        # Timer: x=[2 .. 22], y=[-52 .. -32], text sampai y=-16
         w = max(1, int(52 * scale))
         h = max(1, int(42 * scale))
         left = int(self.clock.x() + cx - (w / 2.0))
         top = int(self.clock.y() + cy - (56 * scale))
-
         self.setGeometry(left, top, w, h)
 
     def mouseDoubleClickEvent(self, event):
@@ -353,16 +580,18 @@ class IconOverlay(QWidget):
             event.accept()
 
     def mousePressEvent(self, event):
-        # Klik kanan untuk membatalkan / mereset
         if event.button() == Qt.RightButton:
             if event.position().x() < self.width() / 2.0:
                 self.clock.alarm_time = None
-                self.clock.update()
             else:
                 self.clock.timer_end_time = None
-                self.clock.update()
+            self.clock.update()
             event.accept()
-        # Klik kiri satu kali sengaja diabaikan (tidak membuka popup)
+
+
+# ---------------------------------------------------------------------------
+# Main Analog Clock Overlay (Static Face Cache + Event-Driven Timers)
+# ---------------------------------------------------------------------------
 
 class AnalogClock(QWidget):
     def __init__(self):
@@ -372,81 +601,112 @@ class AnalogClock(QWidget):
         self.base_opacity = 1.0
         self.glow_factor = 0
         self.last_hour = QTime.currentTime().hour()
-        
+
         self.alarm_time = None
         self.last_alarm_triggered = None
         self.timer_end_time = None
         self.timer_1m_warned = False
-        
+        self._topmost_tick = 0
+
+        # Cached drawing objects (allocated once)
+        self._locale_id = QLocale("id")
+        self._shadow_color = QColor(0, 0, 0, 100)
+        self._font_day = QFont("Segoe UI", 14, QFont.Bold)
+        self._font_date = QFont("Segoe UI", 8, QFont.DemiBold)
+        self._font_badge = QFont("Segoe UI", 7, QFont.DemiBold)
+        self._font_num = QFont("Segoe UI", 16, QFont.Bold)
+        self._face_cache = None
+        self._face_cache_key = None
+
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        
-        # Initial size and position
+
         self.current_width = 160
         self.current_height = 160
         self.update_geometry()
-        
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.on_timer_timeout)
-        self.timer.start(16) # 60 FPS for smooth movement
+
+        # Companion overlays (NotesOverlay lazy-initialized if disabled at startup)
         self.icon_overlay = IconOverlay(self)
-        self.notes_overlay = NotesOverlay(self)
+        self._notes_data = load_notes_data()
+        self.notes_overlay = NotesOverlay(self, self._notes_data) if self._notes_data["show_notes"] else None
+
         self.set_click_through(True)
         self.force_topmost()
-        
-        # Initialize Media Player for Voice Chimes
-        self.player = QMediaPlayer()
-        self.audio_output = QAudioOutput()
-        self.player.setAudioOutput(self.audio_output)
-        self.audio_output.setVolume(1.0)
-        
-        # Separate Media Player for Alarm/Timer sounds (avoids conflict with hourly chime)
-        self.alarm_player = QMediaPlayer()
-        self.alarm_audio_output = QAudioOutput()
-        self.alarm_player.setAudioOutput(self.alarm_audio_output)
-        self.alarm_audio_output.setVolume(1.0)
-        
 
+        # 1. Clock & schedule timer: 1 wake-up per second (aligned to exact second)
+        self.clock_timer = QTimer(self)
+        self.clock_timer.setSingleShot(True)
+        self.clock_timer.timeout.connect(self.on_second_tick)
+        self._schedule_next_second()
+
+        # 2. Lightweight hover check (120ms, zero repainting unless entering/leaving)
+        self.hover_timer = QTimer(self)
+        self.hover_timer.timeout.connect(self.on_hover_check)
+        self.hover_timer.start(120)
+
+        # 3. On-demand animation timer (33ms, STOPPED 99.9% of the time)
+        self.anim_timer = QTimer(self)
+        self.anim_timer.setInterval(33)
+        self.anim_timer.timeout.connect(self.on_anim_tick)
+
+    def ensure_notes_overlay(self):
+        if self.notes_overlay is None:
+            self.notes_overlay = NotesOverlay(self, self._notes_data)
+        return self.notes_overlay
+
+    def is_notes_enabled(self):
+        if self.notes_overlay is not None:
+            return self.notes_overlay.visible_enabled
+        return self._notes_data["show_notes"]
+
+    def _schedule_next_second(self):
+        msec = QTime.currentTime().msec()
+        delay = max(50, 1000 - msec + 15)
+        self.clock_timer.start(delay)
+
+    # --- Audio Playback ---
 
     def play_beeps(self):
-        try:
-            audio_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio", "alarm.wav")
-            if os.path.exists(audio_path):
-                self.alarm_player.setSource(QUrl.fromLocalFile(audio_path))
-                self.alarm_player.play()
-            else:
-                self.beep_count = 0
-                def do_beep():
-                    try: winsound.Beep(1000, 200)
-                    except: pass
-                    self.beep_count += 1
-                    if self.beep_count < 4:
-                        QTimer.singleShot(400, do_beep)
-                do_beep()
-        except Exception:
-            pass
-        
+        audio_path = get_resource_path(os.path.join("audio", "alarm.wav"))
+        if not play_audio_async("alarm", audio_path):
+            self.beep_count = 0
+            def do_beep():
+                try:
+                    winsound.Beep(1000, 200)
+                except Exception:
+                    pass
+                self.beep_count += 1
+                if self.beep_count < 4:
+                    QTimer.singleShot(400, do_beep)
+            do_beep()
+
     def play_voice_warning(self):
-        try:
-            audio_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio", "tersisa_1_menit.mp3")
-            if os.path.exists(audio_path):
-                self.alarm_player.setSource(QUrl.fromLocalFile(audio_path))
-                self.alarm_player.play()
-        except Exception:
-            pass
+        audio_path = get_resource_path(os.path.join("audio", "tersisa_1_menit.mp3"))
+        play_audio_async("alarm", audio_path)
+
+    def trigger_chime(self):
+        self.glow_factor = 100
+        if not self.anim_timer.isActive():
+            self.anim_timer.start()
+        current_hour = QTime.currentTime().hour()
+        audio_path = get_resource_path(os.path.join("audio", f"jam_{current_hour}.mp3"))
+        if not play_audio_async("chime", audio_path):
+            try:
+                winsound.Beep(1000, 200)
+            except Exception:
+                pass
+
+    # --- Dialogs ---
 
     def open_alarm_dialog(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Set Alarm")
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("Atur Waktu Alarm:"))
         time_edit = QTimeEdit()
-        if self.alarm_time:
-            time_edit.setTime(self.alarm_time)
-        else:
-            time_edit.setTime(QTime.currentTime().addSecs(3600))
+        time_edit.setTime(self.alarm_time if self.alarm_time else QTime.currentTime().addSecs(3600))
         layout.addWidget(time_edit)
-        
+
         btn_layout = QHBoxLayout()
         btn_ok = QPushButton("OK")
         btn_clear = QPushButton("Hapus")
@@ -455,15 +715,18 @@ class AnalogClock(QWidget):
         btn_layout.addWidget(btn_clear)
         btn_layout.addWidget(btn_cancel)
         layout.addLayout(btn_layout)
-        dialog.setLayout(layout)
-        
+
         def on_ok():
             self.alarm_time = time_edit.time()
+            self.last_alarm_triggered = None
+            self.update()
             dialog.accept()
+
         def on_clear():
             self.alarm_time = None
+            self.update()
             dialog.accept()
-            
+
         btn_ok.clicked.connect(on_ok)
         btn_clear.clicked.connect(on_clear)
         btn_cancel.clicked.connect(dialog.reject)
@@ -472,13 +735,13 @@ class AnalogClock(QWidget):
     def open_timer_dialog(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Set Timer")
-        layout = QVBoxLayout()
+        layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("Atur Durasi Timer (menit):"))
         spin_box = QSpinBox()
         spin_box.setRange(1, 1440)
         spin_box.setValue(5)
         layout.addWidget(spin_box)
-        
+
         btn_layout = QHBoxLayout()
         btn_ok = QPushButton("OK")
         btn_clear = QPushButton("Hapus")
@@ -487,64 +750,37 @@ class AnalogClock(QWidget):
         btn_layout.addWidget(btn_clear)
         btn_layout.addWidget(btn_cancel)
         layout.addLayout(btn_layout)
-        dialog.setLayout(layout)
-        
+
         def on_ok():
             self.timer_end_time = QDateTime.currentDateTime().addSecs(spin_box.value() * 60)
             self.timer_1m_warned = False
+            self.update()
             dialog.accept()
+
         def on_clear():
             self.timer_end_time = None
+            self.update()
             dialog.accept()
-            
+
         btn_ok.clicked.connect(on_ok)
         btn_clear.clicked.connect(on_clear)
         btn_cancel.clicked.connect(dialog.reject)
         dialog.exec()
 
-    def update_geometry(self):
-        screen = QApplication.primaryScreen().availableGeometry()
-        margin = 0
-        x = screen.width() - self.current_width - margin
-        y = margin
-        self.setGeometry(x, y, self.current_width, self.current_height)
-        if hasattr(self, 'icon_overlay'):
-            self.icon_overlay.update_geometry()
-        if hasattr(self, 'notes_overlay'):
-            self.notes_overlay.update_geometry()
+    # --- Timers (Ultra-Low Idle CPU) ---
 
-    def on_timer_timeout(self):
-        # 1. Update drawing
-        self.update()
-        
-        # 2. Check for Hover (Auto-Fade)
-        mouse_pos = QCursor.pos()
-        if self.geometry().contains(mouse_pos):
-            target_opacity = 0.05
-        else:
-            target_opacity = self.base_opacity
-            
-        # Smoothly transition opacity
-        curr = self.windowOpacity()
-        diff = target_opacity - curr
-        if abs(diff) > 0.02:
-            self.setWindowOpacity(curr + (0.05 if diff > 0 else -0.05))
-        else:
-            self.setWindowOpacity(target_opacity)
-
-        if hasattr(self, 'notes_overlay'):
-            self.notes_overlay.update_hover(mouse_pos)
-
-        # 3. Check for Hourly Chime
+    def on_second_tick(self):
+        self._schedule_next_second()
         current_time = QTime.currentTime()
+
+        # Hourly chime
         if current_time.hour() != self.last_hour and current_time.minute() == 0:
             self.trigger_chime()
             self.last_hour = current_time.hour()
-            
-        # Check Timer
+
+        # Timer check
         if self.timer_end_time:
-            now = QDateTime.currentDateTime()
-            rem = now.msecsTo(self.timer_end_time)
+            rem = QDateTime.currentDateTime().msecsTo(self.timer_end_time)
             if rem <= 0:
                 self.timer_end_time = None
                 self.play_beeps()
@@ -552,71 +788,97 @@ class AnalogClock(QWidget):
                 self.timer_1m_warned = True
                 self.play_voice_warning()
 
-        # Check Alarm
+        # Alarm check
         if self.alarm_time:
             alarm_key = f"{self.alarm_time.hour()}:{self.alarm_time.minute()}"
             now_key = f"{current_time.hour()}:{current_time.minute()}"
             if now_key == alarm_key and self.last_alarm_triggered != alarm_key:
                 self.last_alarm_triggered = alarm_key
                 self.play_beeps()
-                # Auto-clear alarm display after firing
                 self.alarm_time = None
-            
-        # Fade out glow
-        if self.glow_factor > 0:
-            self.glow_factor -= 2
 
-        # 4. Force topmost occasionally
-        if not hasattr(self, 'frame_count'): self.frame_count = 0
-        self.frame_count += 1
-        if self.frame_count % 60 == 0:
+        self.update()
+
+        # Force topmost every 5 seconds instead of every 1 second
+        self._topmost_tick += 1
+        if self._topmost_tick >= 5:
+            self._topmost_tick = 0
             self.force_topmost()
-            self.frame_count = 0
 
-    def trigger_chime(self):
-        self.glow_factor = 100
-        current_hour = QTime.currentTime().hour()
-        
-        # Coba putar file audio MP3
-        try:
-            audio_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio", f"jam_{current_hour}.mp3")
-            if os.path.exists(audio_path):
-                self.player.setSource(QUrl.fromLocalFile(audio_path))
-                self.player.play()
+    def on_hover_check(self):
+        if self.anim_timer.isActive():
+            return
+        mouse_pos = QCursor.pos()
+        target_clock = 0.05 if self.geometry().contains(mouse_pos) else self.base_opacity
+        need_anim = abs(self.windowOpacity() - target_clock) > 0.005
+
+        if not need_anim and self.notes_overlay and self.notes_overlay.isVisible():
+            target_notes = self.notes_overlay.get_target_opacity(mouse_pos)
+            if abs(self.notes_overlay.windowOpacity() - target_notes) > 0.005:
+                need_anim = True
+
+        if need_anim or self.glow_factor > 0:
+            self.anim_timer.start()
+
+    def on_anim_tick(self):
+        mouse_pos = QCursor.pos()
+        still_running = False
+
+        # Smoothly transition clock opacity (only call setWindowOpacity when changing)
+        target = 0.05 if self.geometry().contains(mouse_pos) else self.base_opacity
+        curr = self.windowOpacity()
+        diff = target - curr
+        if abs(diff) > 0.005:
+            if abs(diff) > 0.04:
+                self.setWindowOpacity(curr + (0.08 if diff > 0 else -0.08))
+                still_running = True
             else:
-                winsound.Beep(1000, 200)
-        except Exception as e:
-            try: winsound.Beep(1000, 200)
-            except: pass
+                self.setWindowOpacity(target)
 
+        # Smoothly transition notes opacity
+        if self.notes_overlay and self.notes_overlay.isVisible():
+            if self.notes_overlay.step_opacity(mouse_pos):
+                still_running = True
 
+        # Fade out hourly chime glow
+        if self.glow_factor > 0:
+            self.glow_factor = max(0, self.glow_factor - 4)
+            self.update()
+            if self.glow_factor > 0:
+                still_running = True
+
+        if not still_running:
+            self.anim_timer.stop()
+
+    # --- Geometry & Window State ---
+
+    def update_geometry(self):
+        screen = QApplication.primaryScreen().availableGeometry()
+        x = screen.width() - self.current_width
+        y = 0
+        self.setGeometry(x, y, self.current_width, self.current_height)
+        self._face_cache_key = None
+        if hasattr(self, 'icon_overlay'):
+            self.icon_overlay.update_geometry()
+        if hasattr(self, 'notes_overlay') and self.notes_overlay:
+            self.notes_overlay.update_geometry()
 
     def force_topmost(self):
-        """ Force the window to stay on top using Win32 API as a fallback. """
         if os.name == 'nt':
-            # Win32 Constants
             HWND_TOPMOST = -1
-            SWP_NOSIZE = 0x0001
-            SWP_NOMOVE = 0x0002
-            SWP_NOACTIVATE = 0x0010
-            SWP_SHOWWINDOW = 0x0040
-            
-            # Use ctypes to call SetWindowPos periodically to ensure it's not hidden
-            ctypes.windll.user32.SetWindowPos(self.winId(), HWND_TOPMOST, 0, 0, 0, 0, 
-                                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+            FLAGS = 0x0001 | 0x0002 | 0x0010 | 0x0040  # NOSIZE | NOMOVE | NOACTIVATE | SHOWWINDOW
+            set_pos = ctypes.windll.user32.SetWindowPos
+            set_pos(self.winId(), HWND_TOPMOST, 0, 0, 0, 0, FLAGS)
             if hasattr(self, 'icon_overlay'):
-                ctypes.windll.user32.SetWindowPos(self.icon_overlay.winId(), HWND_TOPMOST, 0, 0, 0, 0,
-                                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
-            if hasattr(self, 'notes_overlay') and self.notes_overlay.visible_enabled and self.notes_overlay.isVisible():
-                ctypes.windll.user32.SetWindowPos(self.notes_overlay.winId(), HWND_TOPMOST, 0, 0, 0, 0,
-                                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
-                ctypes.windll.user32.SetWindowPos(self.notes_overlay.click_overlay.winId(), HWND_TOPMOST, 0, 0, 0, 0,
-                                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+                set_pos(self.icon_overlay.winId(), HWND_TOPMOST, 0, 0, 0, 0, FLAGS)
+            if hasattr(self, 'notes_overlay') and self.notes_overlay and self.notes_overlay.visible_enabled and self.notes_overlay.isVisible():
+                set_pos(self.notes_overlay.winId(), HWND_TOPMOST, 0, 0, 0, 0, FLAGS)
+                set_pos(self.notes_overlay.click_overlay.winId(), HWND_TOPMOST, 0, 0, 0, 0, FLAGS)
         else:
             self.raise_()
             if hasattr(self, 'icon_overlay'):
                 self.icon_overlay.raise_()
-            if hasattr(self, 'notes_overlay') and self.notes_overlay.visible_enabled:
+            if hasattr(self, 'notes_overlay') and self.notes_overlay and self.notes_overlay.visible_enabled:
                 self.notes_overlay.raise_()
                 self.notes_overlay.click_overlay.raise_()
 
@@ -625,35 +887,29 @@ class AnalogClock(QWidget):
 
         if self.isMinimized():
             self.showNormal()
-            if hasattr(self, 'icon_overlay'):
-                self.icon_overlay.showNormal()
-            if hasattr(self, 'notes_overlay') and self.notes_overlay.visible_enabled:
+            self.icon_overlay.showNormal()
+            if self.notes_overlay and self.notes_overlay.visible_enabled:
                 self.notes_overlay.showNormal()
                 self.notes_overlay.click_overlay.showNormal()
         else:
             self.show()
-            if hasattr(self, 'icon_overlay'):
-                self.icon_overlay.show()
-            if hasattr(self, 'notes_overlay') and self.notes_overlay.visible_enabled:
+            self.icon_overlay.show()
+            if self.notes_overlay and self.notes_overlay.visible_enabled:
                 self.notes_overlay.show()
                 self.notes_overlay.click_overlay.show()
 
         self.force_topmost()
         self.raise_()
         self.update()
-        if hasattr(self, 'icon_overlay'):
-            self.icon_overlay.update_geometry()
-            self.icon_overlay.raise_()
-        if hasattr(self, 'notes_overlay') and self.notes_overlay.visible_enabled:
+        self.icon_overlay.update_geometry()
+        self.icon_overlay.raise_()
+        if self.notes_overlay and self.notes_overlay.visible_enabled:
             self.notes_overlay.update_geometry()
             self.notes_overlay.raise_()
             self.notes_overlay.click_overlay.raise_()
 
     def set_click_through(self, enabled):
-        if enabled:
-            self.setWindowFlag(Qt.WindowTransparentForInput, True)
-        else:
-            self.setWindowFlag(Qt.WindowTransparentForInput, False)
+        self.setWindowFlag(Qt.WindowTransparentForInput, enabled)
         self.show()
 
     def showEvent(self, event):
@@ -661,7 +917,7 @@ class AnalogClock(QWidget):
         if hasattr(self, 'icon_overlay'):
             self.icon_overlay.update_geometry()
             self.icon_overlay.show()
-        if hasattr(self, 'notes_overlay') and self.notes_overlay.visible_enabled:
+        if hasattr(self, 'notes_overlay') and self.notes_overlay and self.notes_overlay.visible_enabled:
             self.notes_overlay.update_geometry()
             self.notes_overlay.show()
             self.notes_overlay.click_overlay.show()
@@ -670,143 +926,176 @@ class AnalogClock(QWidget):
         super().hideEvent(event)
         if hasattr(self, 'icon_overlay'):
             self.icon_overlay.hide()
-        if hasattr(self, 'notes_overlay'):
+        if hasattr(self, 'notes_overlay') and self.notes_overlay:
             self.notes_overlay.hide()
             self.notes_overlay.click_overlay.hide()
 
     def closeEvent(self, event):
+        close_all_audio()
         if hasattr(self, 'icon_overlay'):
             self.icon_overlay.close()
-        if hasattr(self, 'notes_overlay'):
+        if hasattr(self, 'notes_overlay') and self.notes_overlay:
             self.notes_overlay.close()
             self.notes_overlay.click_overlay.close()
         super().closeEvent(event)
 
+    # --- Cached Static Face Rendering + Ultra-Fast Paint ---
+
+    def _draw_vector_icon(self, p, path, x, y, size, color):
+        p.save()
+        p.translate(x, y)
+        s = size / 24.0
+        p.scale(s, s)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawPath(path)
+        p.restore()
+
+    def _rebuild_face_cache(self, date):
+        w, h = self.width(), self.height()
+        dpr = self.devicePixelRatioF()
+        pixmap = QPixmap(int(w * dpr), int(h * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.transparent)
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        side = min(w, h)
+        painter.translate(w / 2.0, h / 2.0)
+        painter.scale(side / 200.0, side / 200.0)
+
+        day_str = self._locale_id.toString(date, "dddd").capitalize()
+        date_str = self._locale_id.toString(date, "d MMMM yyyy")
+
+        for color, is_shadow in ((self._shadow_color, True), (self.color, False)):
+            painter.save()
+            if is_shadow:
+                painter.translate(2, 2)
+
+            # Outer circle
+            pen = QPen(color)
+            pen.setWidth(4)
+            painter.setPen(pen)
+            painter.drawEllipse(-90, -90, 180, 180)
+
+            # Day & Date
+            painter.setPen(color)
+            painter.setFont(self._font_day)
+            painter.drawText(-60, 4, 120, 24, Qt.AlignCenter, day_str)
+            painter.setFont(self._font_date)
+            painter.drawText(-60, 27, 120, 15, Qt.AlignCenter, date_str)
+
+            # Alarm & Timer pure vector icons
+            self._draw_vector_icon(painter, BELL_PATH, -22, -52, 20, color)
+            self._draw_vector_icon(painter, HOURGLASS_PATH, 2, -52, 20, color)
+
+            # Numbers 1..12
+            painter.setPen(color)
+            painter.setFont(self._font_num)
+            for i in range(1, 13):
+                painter.save()
+                painter.rotate(30.0 * i)
+                painter.translate(0, -68)
+                painter.rotate(-30.0 * i)
+                painter.drawText(-20, -20, 40, 40, Qt.AlignCenter, str(i))
+                painter.restore()
+
+            painter.restore()
+
+        painter.end()
+        self._face_cache = pixmap
+        self._face_cache_key = (w, h, self.color.name(), date.toJulianDay())
+
     def paintEvent(self, event):
+        date = QDate.currentDate()
+        cache_key = (self.width(), self.height(), self.color.name(), date.toJulianDay())
+        if self._face_cache is None or self._face_cache_key != cache_key:
+            self._rebuild_face_cache(date)
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         side = min(self.width(), self.height())
-        
-        # Smooth time calculation
-        time = QDateTime.currentDateTime().time()
-        msec = time.msec()
+
+        # 1. Glow ring (only active for ~1s per hour)
+        if self.glow_factor > 0:
+            painter.save()
+            painter.translate(self.width() / 2.0, self.height() / 2.0)
+            painter.scale(side / 200.0, side / 200.0)
+            glow_color = QColor(self.color)
+            glow_color.setAlpha(self.glow_factor)
+            glow_pen = QPen(glow_color)
+            glow_pen.setWidth(10)
+            painter.setPen(glow_pen)
+            painter.drawEllipse(-92, -92, 184, 184)
+            painter.restore()
+
+        # 2. Blit cached static clock face
+        painter.drawPixmap(0, 0, self._face_cache)
+
+        # 3. Draw dynamic elements only (hands + active alarm/timer text)
+        now_dt = QDateTime.currentDateTime()
+        time = now_dt.time()
         sec = time.second()
         minute = time.minute()
         hour = time.hour()
-        
-        date = QDate.currentDate()
-        date_str = QLocale("id").toString(date, "d MMMM yyyy")
 
-        painter.translate(self.width() / 2, self.height() / 2)
+        alarm_str = self.alarm_time.toString("HH:mm") if self.alarm_time else None
+        timer_str = None
+        if self.timer_end_time:
+            rem = now_dt.msecsTo(self.timer_end_time)
+            if rem > 0:
+                secs = rem // 1000
+                timer_str = f"{secs // 60:02}:{secs % 60:02}"
+
+        painter.translate(self.width() / 2.0, self.height() / 2.0)
         painter.scale(side / 200.0, side / 200.0)
 
-        def draw_elements(p, color, is_shadow=False, is_glow=False):
-            offset = 2 if is_shadow else 0
-            if is_shadow:
-                p.translate(offset, offset)
-            
-            if is_glow:
-                # Draw a glow ring
-                glow_pen = QPen(color)
-                glow_pen.setWidth(10)
-                p.setPen(glow_pen)
-                p.drawEllipse(-92, -92, 184, 184)
-                return
+        hour_angle = 30.0 * ((hour % 12) + minute / 60.0 + sec / 3600.0)
+        minute_angle = 6.0 * (minute + sec / 60.0)
+        second_angle = 6.0 * sec
 
-            # outer circle
+        for color, is_shadow in ((self._shadow_color, True), (self.color, False)):
+            painter.save()
+            if is_shadow:
+                painter.translate(2, 2)
+
+            if alarm_str or timer_str:
+                painter.setFont(self._font_badge)
+                painter.setPen(color)
+                if alarm_str:
+                    painter.drawText(-32, -30, 40, 14, Qt.AlignCenter, alarm_str)
+                if timer_str:
+                    painter.drawText(-6, -30, 40, 14, Qt.AlignCenter, timer_str)
+
             pen = QPen(color)
             pen.setWidth(4)
-            p.setPen(pen)
-            p.drawEllipse(-90, -90, 180, 180)
+            painter.setPen(pen)
 
-            # Draw day/date
-            p.save()
-            p.setFont(QFont("Segoe UI", 14, QFont.Bold))
-            p.setPen(color)
-            day_str = QLocale("id").toString(date, "dddd").capitalize()
-            # Elevated position to avoid 5 and 7 numbers
-            p.drawText(-60, 4, 120, 24, Qt.AlignCenter, day_str)
-            p.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
-            p.drawText(-60, 27, 120, 15, Qt.AlignCenter, date_str)
-            p.restore()
+            # Hour hand
+            painter.save()
+            painter.rotate(hour_angle)
+            painter.drawLine(0, 0, 0, -40)
+            painter.restore()
 
-            # Draw Alarm Icon and Text
-            p.save()
-            alarm_svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="{color.name()}" d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>'''
-            from PySide6.QtCore import QByteArray, QRectF
-            alarm_renderer = QSvgRenderer(QByteArray(alarm_svg.encode('utf-8')))
-            alarm_renderer.render(p, QRectF(-22, -52, 20, 20))
-            
-            if self.alarm_time:
-                p.setFont(QFont("Segoe UI", 7, QFont.DemiBold))
-                p.setPen(color)
-                p.drawText(-32, -30, 40, 14, Qt.AlignCenter, self.alarm_time.toString("HH:mm"))
-            p.restore()
+            # Minute hand
+            painter.save()
+            painter.rotate(minute_angle)
+            painter.drawLine(0, 0, 0, -60)
+            painter.restore()
 
-            # Draw Timer Icon and Text
-            p.save()
-            timer_svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="{color.name()}" d="M6 2v6h.01L6 8.01 10 12l-4 4 .01.01H6V22h12v-5.99h-.01L18 16l-4-4 4-3.99-.01-.01H18V2H6zm10 14.5V20H8v-3.5l4-4 4 4zm-4-5l-4-4V4h8v3.5l-4 4z"/></svg>'''
-            timer_renderer = QSvgRenderer(QByteArray(timer_svg.encode('utf-8')))
-            timer_renderer.render(p, QRectF(2, -52, 20, 20))
-            
-            if self.timer_end_time:
-                rem = QDateTime.currentDateTime().msecsTo(self.timer_end_time)
-                if rem > 0:
-                    secs = rem // 1000
-                    mins = secs // 60
-                    secs = secs % 60
-                    time_str = f"{mins:02}:{secs:02}"
-                    p.setFont(QFont("Segoe UI", 7, QFont.DemiBold))
-                    p.setPen(color)
-                    p.drawText(-6, -30, 40, 14, Qt.AlignCenter, time_str)
-            p.restore()
-
-            # graphics (numbers)
-            p.setFont(QFont("Segoe UI", 16, QFont.Bold))
-            for i in range(1, 13):
-                p.save()
-                p.rotate(30.0 * i)
-                p.translate(0, -68)
-                p.rotate(-30.0 * i)
-                p.drawText(-20, -20, 40, 40, Qt.AlignCenter, str(i))
-                p.restore()
-
-            # hour hand
-            p.save()
-            p.rotate(30.0 * ((hour % 12) + minute / 60.0 + sec / 3600.0))
-            p.drawLine(0, 0, 0, -40)
-            p.restore()
-
-            # minutes hand
-            p.save()
-            p.rotate(6.0 * (minute + sec / 60.0 + msec / 60000.0))
-            p.drawLine(0, 0, 0, -60)
-            p.restore()
-
-            # second hand
+            # Second hand (discrete tick-tock)
             pen.setWidth(1)
-            p.setPen(pen)
-            p.save()
-            # Back to discrete "tick-tock" movement for seconds
-            p.rotate(6.0 * sec)
-            p.drawLine(0, 0, 0, -75)
-            p.restore()
-            
-            if is_shadow: p.translate(-offset, -offset)
+            painter.setPen(pen)
+            painter.save()
+            painter.rotate(second_angle)
+            painter.drawLine(0, 0, 0, -75)
+            painter.restore()
 
-        # 1. Draw Glow (if active)
-        if self.glow_factor > 0:
-            glow_color = QColor(self.color)
-            glow_color.setAlpha(self.glow_factor)
-            draw_elements(painter, glow_color, is_glow=True)
+            painter.restore()
 
-        # 2. Draw Shadow
-        draw_elements(painter, QColor(0, 0, 0, 100), is_shadow=True)
-        # 3. Draw Main Clock
-        draw_elements(painter, self.color)
+    # --- Edit Mode Drag ---
 
     def mousePressEvent(self, event):
-        # Drag in edit mode
         if self.edit_mode and event.button() == Qt.LeftButton:
             self.drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
@@ -814,43 +1103,37 @@ class AnalogClock(QWidget):
     def mouseMoveEvent(self, event):
         if self.edit_mode and event.buttons() & Qt.LeftButton:
             self.move(event.globalPosition().toPoint() - self.drag_pos)
-            if hasattr(self, 'icon_overlay'):
-                self.icon_overlay.update_geometry()
-            if hasattr(self, 'notes_overlay'):
+            self.icon_overlay.update_geometry()
+            if self.notes_overlay:
                 self.notes_overlay.update_geometry()
             event.accept()
 
-def get_resource_path(relative_path):
-    """ Memastikan path file benar saat di-run sebagai script maupun EXE """
-    if hasattr(sys, '_MEIPASS'):
-        return os.path.join(sys._MEIPASS, relative_path)
-    return os.path.join(os.path.abspath("."), relative_path)
+
+# ---------------------------------------------------------------------------
+# System Tray
+# ---------------------------------------------------------------------------
 
 def create_tray_icon(clock_widget, app):
-    # Startup management
     reg_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     app_name = "AnalogClockOverlay"
-    
+
     def is_startup_enabled():
         try:
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ)
             winreg.QueryValueEx(key, app_name)
             winreg.CloseKey(key)
             return True
-        except WindowsError:
+        except OSError:
             return False
 
     def toggle_startup(checked):
         try:
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_WRITE)
             if checked:
-                # Get the absolute path of the current script or executable
                 if getattr(sys, 'frozen', False):
                     path = sys.executable
                 else:
-                    python_exe = sys.executable
-                    script_path = os.path.abspath(sys.argv[0])
-                    path = f'"{python_exe}" "{script_path}"'
+                    path = f'"{sys.executable}" "{os.path.abspath(sys.argv[0])}"'
                 winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, path)
             else:
                 try:
@@ -861,13 +1144,10 @@ def create_tray_icon(clock_widget, app):
         except Exception as e:
             print(f"Failed to set startup: {e}")
 
-    # logo
     icon_path = get_resource_path("icon.png")
-    
     if os.path.exists(icon_path):
         tray_icon = QIcon(QPixmap(icon_path).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
     else:
-        # trycon
         pixmap = QPixmap(64, 64)
         pixmap.fill(Qt.transparent)
         p = QPainter(pixmap)
@@ -875,34 +1155,34 @@ def create_tray_icon(clock_widget, app):
         p.drawEllipse(10, 10, 44, 44)
         p.end()
         tray_icon = QIcon(pixmap)
-    
+
     tray = QSystemTrayIcon(tray_icon, app)
     menu = QMenu()
 
     menu.addAction("Refresh Clock").triggered.connect(clock_widget.refresh_overlay)
-    
+
     def toggle_notes(checked):
-        clock_widget.notes_overlay.set_visible_enabled(checked)
+        notes = clock_widget.ensure_notes_overlay()
+        notes.set_visible_enabled(checked)
         if checked:
-            clock_widget.notes_overlay.update_geometry()
-            clock_widget.notes_overlay.show()
-            clock_widget.notes_overlay.click_overlay.show()
-            clock_widget.notes_overlay.raise_()
-            clock_widget.notes_overlay.click_overlay.raise_()
+            notes.update_geometry()
+            notes.show()
+            notes.click_overlay.show()
+            notes.raise_()
+            notes.click_overlay.raise_()
         else:
-            clock_widget.notes_overlay.hide()
-            clock_widget.notes_overlay.click_overlay.hide()
+            notes.hide()
+            notes.click_overlay.hide()
 
     notes_action = menu.addAction("Show Priority Notes")
     notes_action.setCheckable(True)
-    notes_action.setChecked(clock_widget.notes_overlay.visible_enabled)
+    notes_action.setChecked(clock_widget.is_notes_enabled())
     notes_action.triggered.connect(toggle_notes)
-    
+
     menu.addSeparator()
 
     def toggle_edit():
         clock_widget.edit_mode = not clock_widget.edit_mode
-        # Saat Edit Mode aktif, disable click-through agar jam bisa digeser
         clock_widget.set_click_through(not clock_widget.edit_mode)
         edit_action.setChecked(clock_widget.edit_mode)
 
@@ -915,6 +1195,7 @@ def create_tray_icon(clock_widget, app):
     color_menu = menu.addMenu("Theme Colors")
     def change_color(c):
         clock_widget.color = QColor(c)
+        clock_widget._face_cache_key = None
         clock_widget.update()
 
     color_menu.addAction("Classic White").triggered.connect(lambda: change_color("white"))
@@ -945,7 +1226,7 @@ def create_tray_icon(clock_widget, app):
     opacity_menu.addAction("40%").triggered.connect(lambda: set_base_opacity(0.4))
 
     menu.addSeparator()
-    
+
     startup_action = menu.addAction("Run at Startup")
     startup_action.setCheckable(True)
     startup_action.setChecked(is_startup_enabled())
@@ -963,9 +1244,11 @@ def create_tray_icon(clock_widget, app):
     tray.show()
     return tray
 
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    app.aboutToQuit.connect(close_all_audio)
     clock = AnalogClock()
     tray = create_tray_icon(clock, app)
     sys.exit(app.exec())
